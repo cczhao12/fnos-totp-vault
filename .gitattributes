@@ -1,0 +1,5 @@
+# 统一使用 LF，避免 Windows 下的 CRLF 破坏 Linux 上的 bash 脚本
+* text=auto eol=lf
+*.png binary
+*.PNG binary
+*.fpk binary
