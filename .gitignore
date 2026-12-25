@@ -23,3 +23,7 @@
 
 # 部署密钥（绝不提交）
 /.deploy-key/
+
+# 本地测试残留
+*.exe
+/src/vault/
