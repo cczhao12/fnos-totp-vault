@@ -27,3 +27,5 @@
 # 本地测试残留
 *.exe
 /src/vault/
+*.exe~
+*.exe.*
