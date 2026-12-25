@@ -1,6 +1,6 @@
 #!/bin/bash
 # TOTP 备份箱 - 生命周期主脚本（start / stop / status）
-# 端口固定为 manifest 里的 service_port（8320），由飞牛通过 TRIM_SERVICE_PORT 注入。
+# 仅监听飞牛统一网关的 Unix Socket：${TRIM_APPDEST}/app.sock，不开放任何 TCP 端口。
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export LANG="${LANG:-zh_CN.UTF-8}"
@@ -9,9 +9,10 @@ APP_DIR="${TRIM_APPDEST:-/var/apps/totpvault/target}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/totpvault/var}"
 PID_FILE="${VAR_DIR}/app.pid"
 LOG_FILE="${VAR_DIR}/app.log"
+SOCK="${APP_DIR}/app.sock"
 BIN="${APP_DIR}/server/totpvault-linux-amd64"
 
-export TRIM_SERVICE_PORT="${TRIM_SERVICE_PORT:-8320}"
+export TOTPVAULT_SOCKET="${SOCK}"
 export TOTPVAULT_DATA="${VAR_DIR}/vault"
 
 log_msg() {
@@ -39,8 +40,9 @@ start_process() {
         return 0
     fi
 
-    mkdir -p "${VAR_DIR}" "${TOTPVAULT_DATA}" 2>/dev/null
+    mkdir -p "${VAR_DIR}" "${TOTPVAULT_DATA}" "${APP_DIR}" 2>/dev/null
     chmod 700 "${TOTPVAULT_DATA}" 2>/dev/null
+    rm -f "${SOCK}" 2>/dev/null
 
     if [ ! -f "${BIN}" ]; then
         echo "应用文件缺失：${BIN}，请重新安装本应用。" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
@@ -48,19 +50,19 @@ start_process() {
     fi
     chmod +x "${BIN}" 2>/dev/null
 
-    log_msg "Starting ${BIN} (port ${TRIM_SERVICE_PORT}) ..."
+    log_msg "Starting ${BIN} (socket ${SOCK}) ..."
     nohup "${BIN}" >> "${LOG_FILE}" 2>&1 &
     printf "%s" "$!" > "${PID_FILE}"
 
     sleep 2
-    if ! status; then
+    if ! status || [ ! -S "${SOCK}" ]; then
         tail_msg=$(tail -n 5 "${LOG_FILE}" 2>/dev/null)
-        echo "TOTP 备份箱启动失败，可能端口 ${TRIM_SERVICE_PORT} 被占用。日志：${tail_msg}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
-        rm -f "${PID_FILE}"
+        echo "TOTP 备份箱启动失败：未能创建网关 Socket ${SOCK}。日志：${tail_msg}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+        rm -f "${PID_FILE}" "${SOCK}"
         exit 1
     fi
 
-    log_msg "Started, pid=$(cat "${PID_FILE}")"
+    log_msg "Started, pid=$(cat "${PID_FILE}"), socket=${SOCK}"
     return 0
 }
 
@@ -82,6 +84,7 @@ stop_process() {
         fi
         rm -f "${PID_FILE}"
     fi
+    rm -f "${SOCK}" 2>/dev/null
     return 0
 }
 

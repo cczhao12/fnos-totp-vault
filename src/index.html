@@ -109,7 +109,7 @@
   <span class="spacer"></span>
   <span id="msg" class="err-text"></span>
   <label class="pill primary">导入 .2fas<input id="file" type="file" accept=".2fas,application/json" hidden></label>
-  <a id="export" class="pill" href="api/export" hidden>导出</a>
+  <a id="export" class="pill" href="#" hidden>导出</a>
 </header>
 <main id="list"></main>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -119,6 +119,9 @@ const list = document.getElementById('list');
 const msg = document.getElementById('msg');
 const exportBtn = document.getElementById('export');
 const toast = document.getElementById('toast');
+// 应用挂在飞牛统一网关的 /app/totpvault 前缀下，接口路径随当前地址计算
+const BASE = location.pathname.replace(/\/+$/, '');
+exportBtn.href = BASE + '/api/export';
 let items = [];
 let refs = [];
 let busy = false;
@@ -203,7 +206,8 @@ async function refresh(){
   if(busy) return;
   busy = true;
   try{
-    const res = await fetch('api/codes', {cache: 'no-store'});
+    const res = await fetch(BASE + '/api/codes', {cache: 'no-store'});
+    if(res.status === 401){ msg.textContent = '请从飞牛桌面打开'; return; }
     if(!res.ok) throw new Error();
     const data = await res.json();
     const now = Date.now();
@@ -261,7 +265,7 @@ document.getElementById('file').addEventListener('change', async ev => {
   const fd = new FormData();
   fd.append('file', f);
   try{
-    const res = await fetch('api/import', {method: 'POST', body: fd});
+    const res = await fetch(BASE + '/api/import', {method: 'POST', headers: {'X-Requested-With': 'totpvault'}, body: fd});
     const data = await res.json();
     if(!res.ok){ msg.textContent = data.error || '导入失败'; showToast(data.error || '导入失败'); return; }
     showToast(data.imported > 0 ? '已导入 ' + data.imported + ' 条' : '没有新的条目（已存在）');

@@ -4,7 +4,9 @@
 
 - 平台：x86_64（amd64）
 - 实现：单个 Go 静态二进制，仅标准库，无任何第三方依赖、无前端框架、无数据库
-- 存储：合并后的 `.2fas` 存在应用数据目录的 `vault.json` 里；导出即标准 `.2fas`
+- 访问：**仅走飞牛统一网关**（`gatewayPrefix=/app/totpvault` + Unix Socket `app.sock`），**不监听任何 TCP 端口**，复用飞牛 5666/5667 访问入口与 NAS 登录态
+- 隔离：从网关注入的 `X-Trim-Userid` 取当前飞牛账号，每个账号的数据独立保存在 `vault/users/<uid>/vault.json`（0600），互相不可见
+- 存储：合并后的 `.2fas` 数据；导出即标准 `.2fas`
 
 ## 功能
 
@@ -19,22 +21,24 @@
 
 - 只支持**未加密**的 `.2fas` 备份（`services` 为明文数组）。带 `servicesEncrypted` 的加密备份会被拒绝。
 - 不支持 HOTP（计数器型）条目，会在卡片上提示。
-- 应用**没有登录鉴权**。请只在可信内网访问，或自行限制端口暴露。
+- 必须通过飞牛桌面图标（统一网关）打开；接口要求网关转发的 `X-Trim-Userid`，直接访问 Socket 不带身份头会返回 401。
 
-## 安装
+## 安装 / 升级
 
-1. 到 [Actions](../../actions) 打开最近一次成功的 **Build FPK**，下载产物里的 `totpvault-1.2.1-x86.fpk`（或到 Releases 下 `v1.2.1` 取）。
-2. 飞牛桌面 → 应用中心 → 左下角「手动安装」→ 上传该 `.fpk`。
-3. 直接确认安装即可（端口固定为 `8320`，不需要填写）。
-4. 桌面出现「TOTP 备份箱」图标，打开后导入备份即可。
+1. 到 [Actions](../../actions) 打开最近一次成功的 **Build FPK**，下载产物里的 `totpvault-1.3.0-x86.fpk`（或到 Releases 下 `v1.3.0` 取）。
+2. 飞牛桌面 → 应用中心 → 左下角「手动安装」→ 上传该 `.fpk`（已装 1.2.x 可直接覆盖升级）。
+3. 安装/升级都不需要填写端口。
+4. 桌面出现「TOTP 备份箱」图标，打开即可。升级后首次打开时，旧版 `vault/vault.json` 会自动迁移给当前飞牛账号。
+
+> 从 1.2.x 升级后不再监听 8320 端口；如果之前在防火墙放行过 8320，可以撤掉。
 
 ## 本地开发
 
 ```bash
 cd src
-go test ./...         # 含 RFC 6238 向量测试
-go run .              # 默认端口 8320，数据写到 ./vault
-TRIM_SERVICE_PORT=9000 TOTPVAULT_DATA=./vault go run .
+go test ./...                     # 含 RFC 6238 向量、按账号隔离、网关鉴权测试
+TOTPVAULT_SOCKET=/tmp/totpvault.sock TOTPVAULT_DATA=./vault go run .
+curl --unix-socket /tmp/totpvault.sock -H 'X-Trim-Userid: 1000' http://localhost/app/totpvault/api/codes
 ```
 
 打包（需要 Go 1.22+、python3）：
@@ -47,8 +51,8 @@ TRIM_SERVICE_PORT=9000 TOTPVAULT_DATA=./vault go run .
 ## 目录结构
 
 ```
-src/main.go       全部后端（.2fas 解析、TOTP 计算、导入/导出接口）
-src/main_test.go  RFC 6238 测试向量与解析测试
+src/main.go       全部后端（.2fas 解析、TOTP 计算、导入/导出接口、Unix Socket 服务）
+src/main_test.go  RFC 6238 测试向量、账号隔离与网关鉴权测试
 src/index.html    全部前端（单页、原生 JS、无依赖）
 fpk/              飞牛应用包工程（manifest / cmd 生命周期脚本）
 scripts/          build.sh 打包脚本，gen_icon.py 生成图标，gen_fpk_json.py 生成 fpk 所需的 JSON

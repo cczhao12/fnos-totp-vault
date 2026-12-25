@@ -1,5 +1,5 @@
 #!/bin/bash
-### 卸载前调用：停掉进程
+### 卸载前调用：停掉进程并清理 socket
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -12,5 +12,6 @@ if [ -f "${PID_FILE}" ]; then
     fi
     rm -f "${PID_FILE}"
 fi
+rm -f "${TRIM_APPDEST:-/var/apps/totpvault/target}/app.sock" 2>/dev/null
 
 exit 0

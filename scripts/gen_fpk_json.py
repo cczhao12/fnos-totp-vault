@@ -18,16 +18,18 @@ PRIVILEGE = {
 
 RESOURCE = {}
 
+# 仅走飞牛统一网关：请求先经 fnOS 登录态校验，再转发到 target/app.sock；
+# 应用按网关注入的 X-Trim-Userid 为每个飞牛账号分离存储。
 UI_CONFIG = {
     ".url": {
         "totpvault.Application": {
             "title": "TOTP 备份箱",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
-            "protocol": "http",
-            "port": "8320",
-            "url": "/",
-            "allUsers": False,
+            "gatewayPrefix": "/app/totpvault",
+            "gatewaySocket": "app.sock",
+            "url": "/app/totpvault",
+            "allUsers": True,
             "control": {
                 "accessPerm": "readonly"
             }
@@ -41,7 +43,7 @@ WIZARD_INSTALL = [
         "items": [
             {
                 "type": "tips",
-                "helpText": "安装后桌面会出现「TOTP 备份箱」图标。打开并导入未加密的 <b>.2fas</b> 备份后即可看到当前和下一个动态码，点击即可复制，也可随时导出备份。应用固定使用端口 <b>8320</b>，无需填写。"
+                "helpText": "安装后桌面会出现「TOTP 备份箱」图标。打开并导入未加密的 <b>.2fas</b> 备份后即可看到当前和下一个动态码，点击即可复制，也可随时导出备份。应用通过飞牛统一网关访问（无需端口、无需额外登录），每个飞牛账号的备份相互独立。"
             }
         ]
     }

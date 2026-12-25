@@ -1,6 +1,6 @@
-// TOTP 备份箱：极简的动态码查看器。
+// TOTP 备份箱：极简的动态码查看器（飞牛统一网关版）。
 // 导入 2FAS（.2fas）备份后直接在页面显示动态码，并支持把备份原样导出。
-// 仅使用 Go 标准库，单文件。
+// 仅使用 Go 标准库，单文件；只监听 Unix Socket（app.sock），不开放任何 TCP 端口。
 package main
 
 import (
@@ -17,20 +17,30 @@ import (
 	"hash"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
 //go:embed index.html
 var page embed.FS
 
-// ---------- 存储 ----------
+const gatewayPrefix = "/app/totpvault"
 
-var dataDir = func() string {
+// ---------- 存储（按飞牛账号 UID 隔离） ----------
+
+var storeMu sync.Mutex
+
+func dataRoot() string {
 	if d := os.Getenv("TOTPVAULT_DATA"); d != "" {
 		return d
 	}
@@ -38,9 +48,13 @@ var dataDir = func() string {
 		return filepath.Join(d, "vault")
 	}
 	return "vault"
-}()
+}
 
-func vaultPath() string { return filepath.Join(dataDir, "vault.json") }
+var uidPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func vaultPath(uid string) string {
+	return filepath.Join(dataRoot(), "users", uid, "vault.json")
+}
 
 // Vault 保存 .2fas 的顶层字段和 services 的原始对象，导出时原样还原。
 type Vault struct {
@@ -48,13 +62,29 @@ type Vault struct {
 	Services []json.RawMessage
 }
 
-func loadVault() (*Vault, error) {
+// loadVault 读取指定飞牛账号的备份。首次访问时会把旧版（v1.2.x）全局 vault.json
+// 迁移给该账号，之后其他账号各自独立，互不可见。
+func loadVault(uid string) (*Vault, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
 	v := &Vault{Base: map[string]json.RawMessage{}}
-	data, err := os.ReadFile(vaultPath())
+	path := vaultPath(uid)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return v, nil
-	}
-	if err != nil {
+		legacy := filepath.Join(dataRoot(), "vault.json")
+		if ldata, lerr := os.ReadFile(legacy); lerr == nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(legacy, path); err != nil {
+				return nil, err
+			}
+			data = ldata
+		} else {
+			return v, nil
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	base, services, err := parse2fas(data)
@@ -65,7 +95,10 @@ func loadVault() (*Vault, error) {
 	return v, nil
 }
 
-func (v *Vault) save() error {
+func (v *Vault) save(uid string) error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
 	doc := make(map[string]json.RawMessage, len(v.Base)+1)
 	for k, val := range v.Base {
 		doc[k] = val
@@ -79,14 +112,15 @@ func (v *Vault) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	path := vaultPath(uid)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := vaultPath() + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, vaultPath())
+	return os.Rename(tmp, path)
 }
 
 // parse2fas 拆出顶层字段与 services 原始数组；只接受未加密备份。
@@ -238,6 +272,7 @@ type entry struct {
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -246,8 +281,8 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-func codesHandler(w http.ResponseWriter, r *http.Request) {
-	v, err := loadVault()
+func codesHandler(w http.ResponseWriter, uid string) {
+	v, err := loadVault(uid)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -280,7 +315,7 @@ func codesHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"count": len(entries), "entries": entries})
 }
 
-func importHandler(w http.ResponseWriter, r *http.Request) {
+func importHandler(w http.ResponseWriter, r *http.Request, uid string) {
 	f, _, err := r.FormFile("file")
 	if err != nil {
 		fail(w, 400, "请选择 .2fas 文件")
@@ -297,7 +332,7 @@ func importHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	v, err := loadVault()
+	v, err := loadVault(uid)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -326,15 +361,15 @@ func importHandler(w http.ResponseWriter, r *http.Request) {
 			v.Base[k] = val
 		}
 	}
-	if err := v.save(); err != nil {
+	if err := v.save(uid); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"imported": added, "total": len(v.Services)})
 }
 
-func exportHandler(w http.ResponseWriter, r *http.Request) {
-	v, err := loadVault()
+func exportHandler(w http.ResponseWriter, uid string) {
+	v, err := loadVault(uid)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -358,50 +393,113 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", `attachment; filename="totpvault-backup.2fas"`)
 	_, _ = w.Write(append(data, '\n'))
 }
 
-func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/codes", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			fail(w, 405, "method not allowed")
-			return
+// handler 只接受飞牛统一网关转发的请求：必须带网关注入的 X-Trim-Userid，
+// 所有数据按该 UID 隔离。路径兼容带/不带 /app/totpvault 前缀两种形式。
+func handler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	uid := strings.TrimSpace(r.Header.Get("X-Trim-Userid"))
+	if !uidPattern.MatchString(uid) {
+		fail(w, 401, "未通过飞牛网关访问，请从飞牛桌面打开本应用")
+		return
+	}
+
+	path := r.URL.Path
+	if strings.HasPrefix(path, gatewayPrefix) {
+		path = strings.TrimPrefix(path, gatewayPrefix)
+		if path == "" {
+			path = "/"
 		}
-		codesHandler(w, r)
-	})
-	mux.HandleFunc("/api/import", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+	}
+
+	switch path {
+	case "/":
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			fail(w, 405, "method not allowed")
-			return
-		}
-		importHandler(w, r)
-	})
-	mux.HandleFunc("/api/export", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			fail(w, 405, "method not allowed")
-			return
-		}
-		exportHandler(w, r)
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
 			return
 		}
 		b, _ := page.ReadFile("index.html")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
 		_, _ = w.Write(b)
-	})
-
-	port := os.Getenv("TRIM_SERVICE_PORT")
-	if port == "" {
-		port = "8320"
+	case "/api/codes":
+		if r.Method != http.MethodGet {
+			fail(w, 405, "method not allowed")
+			return
+		}
+		codesHandler(w, uid)
+	case "/api/import":
+		if r.Method != http.MethodPost {
+			fail(w, 405, "method not allowed")
+			return
+		}
+		// 自定义头强制同源（跨站表单无法携带），防止 CSRF 替换备份
+		if r.Header.Get("X-Requested-With") != "totpvault" {
+			fail(w, 403, "forbidden")
+			return
+		}
+		importHandler(w, r, uid)
+	case "/api/export":
+		if r.Method != http.MethodGet {
+			fail(w, 405, "method not allowed")
+			return
+		}
+		exportHandler(w, uid)
+	default:
+		http.NotFound(w, r)
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+}
+
+func socketPath() string {
+	if s := os.Getenv("TOTPVAULT_SOCKET"); s != "" {
+		return s
+	}
+	if d := os.Getenv("TRIM_APPDEST"); d != "" {
+		return filepath.Join(d, "app.sock")
+	}
+	return "/var/apps/totpvault/target/app.sock"
+}
+
+func main() {
+	// 常驻内存很小，主动收紧 GC 目标，让 RSS 更省
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(16 << 20)
+
+	if err := os.MkdirAll(dataRoot(), 0o700); err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("TOTP 备份箱已启动，端口 %s，数据目录 %s", port, dataDir)
-	log.Fatal(http.ListenAndServe(":"+port, mux))
+
+	sock := socketPath()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		log.Fatal(err)
+	}
+	_ = os.Remove(sock) // 清理上次残留的 socket 文件
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// 网关以其他用户身份连接 socket，需要可连接权限
+	_ = os.Chmod(sock, 0o666)
+
+	srv := &http.Server{Handler: http.HandlerFunc(handler), ReadHeaderTimeout: 10 * time.Second}
+
+	// 收到停止信号时优雅退出并清理 socket 文件
+	go func() {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+		<-ch
+		_ = srv.Close()
+		_ = os.Remove(sock)
+		os.Exit(0)
+	}()
+
+	log.Printf("TOTP 备份箱已启动，Unix Socket %s，数据目录 %s", sock, dataRoot())
+	log.Fatal(srv.Serve(ln))
 }
