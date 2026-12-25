@@ -282,7 +282,61 @@ static void test_vault_store(void) {
                     sizeof emsg);
     check(status == 400 && strstr(emsg, "加密"), "encrypted import 400");
     free(enc.p);
+
+    // 删除条目：请求体校验、下标校验、持久化
+    out.n = 0;
+    status = 0;
+    delete_response("2000", "not json", strlen("not json"), &out, &status, emsg, sizeof emsg);
+    check(status == 400, "delete bad json 400");
+    out.n = 0;
+    status = 0;
+    delete_response("2000", "{\"index\":-1}", strlen("{\"index\":-1}"), &out, &status, emsg,
+                    sizeof emsg);
+    check(status == 400, "delete negative index 400");
+    out.n = 0;
+    status = 0;
+    delete_response("2000", "{\"index\":5}", strlen("{\"index\":5}"), &out, &status, emsg,
+                    sizeof emsg);
+    check(status == 400 && strstr(emsg, "不存在"), "delete out of range 400");
+    out.n = 0;
+    status = 0;
+    delete_response("2000", " { \"index\" : 1 }\n", strlen(" { \"index\" : 1 }\n"), &out,
+                    &status, emsg, sizeof emsg);
+    check(status == 200 && strstr(out.p, "\"deleted\":1") && strstr(out.p, "\"total\":1"),
+          "delete index 1");
+    out.n = 0;
+    status = 0;
+    codes_response("2000", &out, &status, emsg, sizeof emsg);
+    check(status == 200 && strstr(out.p, "\"count\":1") && strstr(out.p, "GitHub") &&
+              !strstr(out.p, "VW"),
+          "codes after delete keeps GitHub only");
+    out.n = 0;
+    status = 0;
+    export_response("2000", &out, &status, emsg, sizeof emsg);
+    check(status == 200 && strstr(out.p, "GitHub") && !strstr(out.p, "VW") &&
+              strstr(out.p, "\"services\""),
+          "export after delete removes VW");
+    out.n = 0;
+    status = 0;
+    delete_response("2000", "{\"index\":5}", strlen("{\"index\":5}"), &out, &status, emsg,
+                    sizeof emsg);
+    check(status == 400, "delete again out of range 400");
+    out.n = 0;
+    status = 0;
+    delete_response("2000", "{\"index\":0}", strlen("{\"index\":0}"), &out, &status, emsg,
+                    sizeof emsg);
+    check(status == 200 && strstr(out.p, "\"total\":0"), "delete last entry");
+    out.n = 0;
+    status = 0;
+    codes_response("2000", &out, &status, emsg, sizeof emsg);
+    check(status == 200 && strstr(out.p, "\"count\":0") && !strstr(out.p, "GitHub"),
+          "codes empty after deleting all");
+    Vault dv;
+    check(load_vault("2000", &dv, emsg, sizeof emsg) == 0 && dv.ns == 0,
+          "delete persisted to disk");
+    vault_free(&dv);
     free(out.p);
+    out.p = NULL;
 
     char cmd[512];
     snprintf(cmd, sizeof cmd, "rm -rf %s %s", dir, dir2);

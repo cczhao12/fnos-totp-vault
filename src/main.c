@@ -917,6 +917,15 @@ static void vault_add_svc(Vault *v, const char *s, size_t n) {
     v->ns++;
 }
 
+// 删除指定下标的 service（下标与 /api/codes 返回的 entries 顺序一致）
+static int vault_remove_svc(Vault *v, int idx) {
+    if (idx < 0 || idx >= v->ns) return -1;
+    free(v->svc[idx].p);
+    for (int i = idx; i + 1 < v->ns; i++) v->svc[i] = v->svc[i + 1];
+    v->ns--;
+    return 0;
+}
+
 // 解析一份 .2fas 文档；只接受未加密备份。
 static int parse_doc(const char *data, size_t len, Vault *out, char *err, size_t errsz) {
     memset(out, 0, sizeof *out);
@@ -1422,6 +1431,69 @@ static void export_response(const char *uid, Buf *out, int *status, char *emsg, 
     vault_free(&v);
 }
 
+// 解析删除请求体：仅接受 {"index":<非负整数>}（允许空白）
+static int parse_delete_body(const char *body, size_t blen, int *out_idx) {
+    const char *p = body, *end = body + blen;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p == end || *p != '{') return -1;
+    p++;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    const char *key = "\"index\"";
+    size_t kl = strlen(key);
+    if ((size_t)(end - p) < kl || memcmp(p, key, kl) != 0) return -1;
+    p += kl;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p == end || *p != ':') return -1;
+    p++;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p == end || !isdigit((unsigned char)*p)) return -1;
+    long val = 0;
+    while (p < end && isdigit((unsigned char)*p)) {
+        val = val * 10 + (*p - '0');
+        if (val > 100000000L) return -1;
+        p++;
+    }
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p == end || *p != '}') return -1;
+    p++;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p != end) return -1;
+    *out_idx = (int)val;
+    return 0;
+}
+
+static void delete_response(const char *uid, const char *body, size_t blen, Buf *out, int *status,
+                            char *emsg, size_t emsz) {
+    *status = 200;
+    int idx = -1;
+    if (parse_delete_body(body, blen, &idx) != 0) {
+        *status = 400;
+        snprintf(emsg, emsz, "无效的条目序号");
+        return;
+    }
+    Vault v;
+    if (load_vault(uid, &v, emsg, emsz) != 0) {
+        *status = 500;
+        return;
+    }
+    if (vault_remove_svc(&v, idx) != 0) {
+        *status = 400;
+        snprintf(emsg, emsz, "条目不存在");
+        vault_free(&v);
+        return;
+    }
+    int total = v.ns;
+    if (save_vault(uid, &v, emsg, emsz) != 0) {
+        *status = 500;
+        vault_free(&v);
+        return;
+    }
+    vault_free(&v);
+    b_str(out, "{\"deleted\":1,\"total\":");
+    b_int(out, total);
+    b_str(out, "}\n");
+}
+
 static void import_response(const char *uid, const char *body, size_t blen, const char *ctype,
                             Buf *out, int *status, char *emsg, size_t emsz) {
     *status = 200;
@@ -1792,6 +1864,27 @@ static void handle_conn(int cfd) {
             send_resp(cfd, 200, "application/json; charset=utf-8",
                       "Content-Disposition: attachment; filename=\"totpvault-backup.2fas\"\r\n", out.p,
                       out.n, 0);
+        else
+            resp_error(cfd, status, emsg);
+        free(out.p);
+    } else if (strcmp(route, "/api/delete") == 0) {
+        if (!is_post) {
+            free(body);
+            resp_error(cfd, 405, "method not allowed");
+            return;
+        }
+        // 自定义头强制同源，防止跨站请求删除条目
+        if (strcmp(reqwith, "totpvault") != 0) {
+            free(body);
+            resp_error(cfd, 403, "forbidden");
+            return;
+        }
+        Buf out = {0};
+        int status = 200;
+        char emsg[256] = "";
+        delete_response(uid, body ? body : "", blen, &out, &status, emsg, sizeof emsg);
+        if (status == 200)
+            send_resp(cfd, 200, "application/json; charset=utf-8", NULL, out.p, out.n, 0);
         else
             resp_error(cfd, status, emsg);
         free(out.p);

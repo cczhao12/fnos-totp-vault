@@ -101,6 +101,25 @@ echo "$E" > "$TMP/export.2fas"
 R="$(c -H 'X-Trim-Userid: 1002' -H 'X-Requested-With: totpvault' -F "file=@$TMP/export.2fas" "$BASE/api/import")"
 echo "$R" | grep -q '"imported":2' || fail "导出文件应可重新导入：$R"
 
+# 删除条目
+[ "$(code -H 'X-Trim-Userid: 1000' "$BASE/api/delete")" = 405 ] || fail "GET delete 应返回 405"
+[ "$(code -H 'X-Trim-Userid: 1000' -H 'Content-Type: application/json' -d '{"index":0}' "$BASE/api/delete")" = 403 ] || fail "delete CSRF 防护应返回 403"
+[ "$(code -H 'X-Trim-Userid: 1000' -H 'X-Requested-With: totpvault' -H 'Content-Type: application/json' -d 'oops' "$BASE/api/delete")" = 400 ] || fail "delete 非法请求体应返回 400"
+[ "$(code -H 'X-Trim-Userid: 1000' -H 'X-Requested-With: totpvault' -H 'Content-Type: application/json' -d '{"index":9}' "$BASE/api/delete")" = 400 ] || fail "delete 越界下标应返回 400"
+R="$(c -H 'X-Trim-Userid: 1000' -H 'X-Requested-With: totpvault' -H 'Content-Type: application/json' -d '{"index":1}' "$BASE/api/delete")"
+echo "$R" | grep -q '"deleted":1' || fail "删除应返回 deleted:1：$R"
+echo "$R" | grep -q '"total":1' || fail "删除后应剩 1 条：$R"
+C1="$(c -H 'X-Trim-Userid: 1000' "$BASE/api/codes")"
+echo "$C1" | grep -q '"count":1' || fail "删除后账号 1000 应剩 1 条：$C1"
+echo "$C1" | grep -q 'GitHub' || fail "应保留 GitHub：$C1"
+if echo "$C1" | grep -q '"issuer":"VW"'; then fail "VW 应已删除：$C1"; fi
+E1="$(c -H 'X-Trim-Userid: 1000' "$BASE/api/export")"
+echo "$E1" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["services"])==1 and "VW" not in json.dumps(d, ensure_ascii=False)' || fail "导出应只剩 1 条且不含 VW"
+C5="$(c -H 'X-Trim-Userid: 1002' "$BASE/api/codes")"
+echo "$C5" | grep -q '"count":2' || fail "删除不应影响账号 1002：$C5"
+C4="$(c -H 'X-Trim-Userid: 1001' "$BASE/api/codes")"
+echo "$C4" | grep -q '"count":0' || fail "账号 1001 应仍为空：$C4"
+
 # 旧版全局 vault.json 迁移给首个访问账号
 kill "$PID" 2>/dev/null || true
 wait "$PID" 2>/dev/null || true

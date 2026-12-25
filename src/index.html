@@ -57,7 +57,15 @@
     background:linear-gradient(180deg,rgba(255,255,255,.05),transparent 40%);
   }
   .card:active{transform:scale(.995)}
-  .who{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .card-head{display:flex;align-items:flex-start;gap:8px}
+  .who{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+  .del-btn{
+    flex:none;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;
+    padding:3px 6px;border-radius:8px;cursor:pointer;transition:background .15s,color .15s;
+  }
+  .del-btn:hover{background:rgba(248,113,113,.12);color:var(--danger)}
+  .del-btn:active{background:rgba(248,113,113,.22)}
+  .del-btn[disabled]{opacity:.5}
   .issuer{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .account{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .code-btn{
@@ -125,6 +133,7 @@ exportBtn.href = BASE + '/api/export';
 let items = [];
 let refs = [];
 let busy = false;
+let pendingRefresh = false;
 let toastTimer = 0;
 
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -175,11 +184,15 @@ function render(){
     return;
   }
   list.innerHTML = items.map((e, i) => {
-    if(e.error) return `<article class="card">
+    const head = `<div class="card-head">
       <div class="who"><div class="issuer">${esc(e.issuer || '未命名')}</div><div class="account">${esc(e.account)}</div></div>
+      <button class="del-btn" type="button" data-index="${i}" data-name="${esc((e.issuer || '未命名') + (e.account ? '（' + e.account + '）' : ''))}" aria-label="删除条目">删除</button>
+    </div>`;
+    if(e.error) return `<article class="card">
+      ${head}
       <div class="err">${esc(e.error)}</div></article>`;
     return `<article class="card">
-      <div class="who"><div class="issuer">${esc(e.issuer || '未命名')}</div><div class="account">${esc(e.account)}</div></div>
+      ${head}
       <button class="code-btn" type="button" data-code="${esc(e.code)}" aria-label="复制动态码">
         <span class="code">${esc(fmt(e.code))}</span>
       </button>
@@ -203,7 +216,7 @@ function render(){
 }
 
 async function refresh(){
-  if(busy) return;
+  if(busy){ pendingRefresh = true; return; }
   busy = true;
   try{
     const res = await fetch(BASE + '/api/codes', {cache: 'no-store'});
@@ -220,6 +233,7 @@ async function refresh(){
     showToast('连接失败，稍后重试');
   }finally{
     busy = false;
+    if(pendingRefresh){ pendingRefresh = false; refresh(); }
   }
 }
 
@@ -253,7 +267,32 @@ function onCodeClick(btn){
   });
 }
 
+async function onDeleteClick(btn){
+  if(btn.disabled) return;
+  const idx = Number(btn.dataset.index);
+  if(!Number.isInteger(idx) || idx < 0) return;
+  const name = btn.dataset.name || '该条目';
+  if(!confirm('删除「' + name + '」？\n删除后需重新导入备份才能恢复。')) return;
+  btn.disabled = true;
+  try{
+    const res = await fetch(BASE + '/api/delete', {
+      method: 'POST',
+      headers: {'X-Requested-With': 'totpvault', 'Content-Type': 'application/json'},
+      body: JSON.stringify({index: idx})
+    });
+    const data = await res.json().catch(() => ({}));
+    if(!res.ok){ showToast(data.error || '删除失败'); btn.disabled = false; return; }
+    showToast('已删除「' + name + '」');
+    await refresh();
+  }catch(err){
+    showToast('删除失败');
+    btn.disabled = false;
+  }
+}
+
 list.addEventListener('click', ev => {
+  const del = ev.target.closest('.del-btn');
+  if(del){ onDeleteClick(del); return; }
   const btn = ev.target.closest('.code-btn, .next-btn');
   if(btn) onCodeClick(btn);
 });
