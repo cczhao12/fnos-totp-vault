@@ -23,25 +23,21 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
-      - name: 安装 Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          cache: false
-
-      - name: Go 静态检查与编译测试
+      - name: 安装构建依赖（musl-tools / python3 / curl）
         run: |
-          cd src
-          go version
-          go vet ./...
-          go test ./...
-          go build -trimpath -o /tmp/totpvault-check .
-          test -x /tmp/totpvault-check
+          sudo apt-get update
+          sudo apt-get install -y musl-tools python3 curl
+          musl-gcc --version | head -n 1
+          python3 --version
 
-      - name: 交叉编译并打包 fpk
+      - name: 编译并打包 fpk（musl 静态二进制）
         run: |
-          chmod +x scripts/build.sh
+          chmod +x scripts/build.sh scripts/test.sh
           ./scripts/build.sh
+
+      - name: 运行单元测试与 Unix Socket 冒烟测试
+        run: |
+          ./scripts/test.sh dist/totpvault
 
       - name: 读取版本号
         id: meta
@@ -64,5 +60,7 @@ jobs:
           generate_release_notes: true
           body: |
             飞牛 fnOS 应用包（仅 x86_64 / amd64，未签名，本地手动安装用）。
+
+            C99 单文件 + musl 静态链接，二进制约 84 KB，仅走统一网关 Unix Socket，无 TCP 端口，按飞牛账号隔离。
 
             安装方式：飞牛桌面 → 应用中心 → 左下角「手动安装」→ 上传本 `.fpk` 文件。

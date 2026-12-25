@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 本地 / CI 通用打包脚本：编译 x86_64（amd64）二进制，生成图标，再打成 fpk
+# 本地 / CI 通用打包脚本：用 musl-gcc 编译 x86_64 静态 C 二进制，生成图标，再打成 fpk
 #   用法：./scripts/build.sh            生成未签名 fpk（本地调试用）
 #         ./scripts/build.sh --sign     使用开发者证书签名（需 fnpack cert import 过）
 #
@@ -24,21 +24,19 @@ PLATFORM=$(sed -n 's/^platform[[:space:]]*=[[:space:]]*//p' fpk/manifest | head 
 
 echo "==> 打包 $APPNAME $VERSION ($PLATFORM)"
 
-# ---------- 准备 Go ----------
-GO_BIN="${GO_BIN:-}"
-if [ -z "$GO_BIN" ]; then
-    if command -v go >/dev/null 2>&1; then
-        GO_BIN="$(command -v go)"
-    elif [ -x /opt/go/bin/go ]; then
-        GO_BIN=/opt/go/bin/go
-    elif [ -x /usr/local/go/bin/go ]; then
-        GO_BIN=/usr/local/go/bin/go
-    else
-        echo "未找到 go，请先安装 Go 1.22+" >&2
-        exit 1
-    fi
+# ---------- 准备 C 编译器（musl 静态链接，二进制约 80KB） ----------
+if [ -n "${MUSL_CC:-}" ]; then
+    CC_BIN="$MUSL_CC"
+elif command -v musl-gcc >/dev/null 2>&1; then
+    CC_BIN="musl-gcc"
+elif command -v gcc >/dev/null 2>&1; then
+    CC_BIN="gcc"
+    echo "提示：未找到 musl-gcc，退回 gcc -static（二进制会大很多，建议安装 musl-tools）" >&2
+else
+    echo "未找到 C 编译器，请先安装 musl-tools（Debian/Ubuntu：apt-get install musl-tools）" >&2
+    exit 1
 fi
-echo "==> Go：$("$GO_BIN" version)"
+echo "==> 编译器：$CC_BIN ($("$CC_BIN" --version | head -n 1))"
 
 # ---------- 准备 fnpack ----------
 mkdir -p "$TOOLS_DIR"
@@ -57,9 +55,10 @@ if [ ! -x "$FNPACK" ]; then
     chmod +x "$FNPACK"
 fi
 
-# ---------- 生成图标与 fpk 所需的 JSON ----------
+# ---------- 生成图标、fpk 所需 JSON 与内嵌 HTML 头 ----------
 python3 scripts/gen_icon.py
 python3 scripts/gen_fpk_json.py
+python3 scripts/gen_html.py
 
 # ---------- 清理垃圾文件 ----------
 find fpk -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
@@ -67,14 +66,16 @@ find fpk -name '*.pyc' -delete 2>/dev/null || true
 find fpk -name '.DS_Store' -delete 2>/dev/null || true
 rm -f fpk/app/server/totpvault-linux-amd64
 
-# ---------- 编译（只出 x86_64 / amd64） ----------
+# ---------- 编译（只出 x86_64 / amd64 静态二进制） ----------
 mkdir -p fpk/app/server
-echo "==> 编译 linux/amd64"
-(cd src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    "$GO_BIN" build -trimpath -ldflags "-s -w" \
-    -o "$ROOT/fpk/app/server/totpvault-linux-amd64" .)
+echo "==> 编译 linux/amd64（静态链接）"
+"$CC_BIN" -std=c99 -Os -static -s -fno-ident \
+    -ffunction-sections -fdata-sections \
+    -fno-asynchronous-unwind-tables -fno-unwind-tables \
+    -Wl,--gc-sections \
+    -I src src/main.c -o fpk/app/server/totpvault-linux-amd64
 chmod 755 fpk/app/server/totpvault-linux-amd64
-ls -lh fpk/app/server/totpvault-linux-amd64
+ls -l fpk/app/server/totpvault-linux-amd64
 
 # ---------- 打包前自检 ----------
 python3 - <<'PY'
@@ -115,5 +116,6 @@ fi
 
 OUT="$DIST_DIR/${APPNAME}-${VERSION}-${PLATFORM}.fpk"
 mv -f "${APPNAME}.fpk" "$OUT"
+cp -f fpk/app/server/totpvault-linux-amd64 "$DIST_DIR/totpvault"
 echo "==> 完成：$OUT"
-ls -lh "$OUT"
+ls -lh "$OUT" "$DIST_DIR/totpvault"

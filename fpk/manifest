@@ -1,7 +1,7 @@
 appname               = totpvault
-version               = 1.3.0
+version               = 2.0.0
 display_name          = TOTP 备份箱
-desc                  = 极简动态码查看器：导入未加密的 2FAS（.2fas）备份后直接显示当前与下一个动态码，点击即可复制。仅通过飞牛统一网关（Unix Socket app.sock）访问，无 TCP 端口，按飞牛账号隔离数据。
+desc                  = 极简动态码查看器：导入未加密的 2FAS（.2fas）备份后直接显示当前与下一个动态码，点击即可复制。C99 单文件、零依赖、musl 静态二进制（约 80KB）；仅通过飞牛统一网关（Unix Socket app.sock）访问，无 TCP 端口，按飞牛账号隔离数据。
 platform              = x86
 source                = thirdparty
 maintainer            = 楠哥
@@ -12,4 +12,4 @@ checkport             = false
 os_min_version        = 1.2.1200
 ctl_stop              = true
 disable_authorization_path = true
-changelog             = 1.3.0 改为仅走飞牛统一网关（Unix Socket app.sock），移除 8320 TCP 端口；接口要求网关身份头，并按飞牛账号隔离存储；收紧内存参数。
+changelog             = 2.0.0 用 C99 重写（musl 静态链接，零第三方依赖），二进制约 84KB、常驻内存百 KB 级；功能与 1.3.0 一致：仅走网关 app.sock、按飞牛账号隔离、无 TCP 端口、导入导出 .2fas。

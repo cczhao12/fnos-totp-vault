@@ -6,6 +6,9 @@
 # 编译进包里的二进制（由 scripts/build.sh 生成）
 /fpk/app/server/totpvault-linux-amd64
 
+# 由 scripts/gen_html.py 生成的内嵌网页头
+/src/index_html.h
+
 # 图标由 scripts/gen_icon.py 生成
 /fpk/ICON.PNG
 /fpk/ICON_256.PNG
@@ -29,3 +32,4 @@
 /src/vault/
 *.exe~
 *.exe.*
+*.o
