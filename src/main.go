@@ -229,6 +229,7 @@ type entry struct {
 	Issuer    string `json:"issuer"`
 	Account   string `json:"account"`
 	Code      string `json:"code"`
+	NextCode  string `json:"nextCode"`
 	Digits    int    `json:"digits"`
 	Period    int    `json:"period"`
 	Remaining int64  `json:"remaining"`
@@ -268,6 +269,10 @@ func codesHandler(w http.ResponseWriter, r *http.Request) {
 			e.Error = err.Error()
 		} else {
 			e.Code = code
+			// 下一个时间步的动态码
+			if next, err := totp(s, now.Add(time.Duration(e.Period)*time.Second)); err == nil {
+				e.NextCode = next
+			}
 		}
 		e.Remaining = int64(e.Period) - now.Unix()%int64(e.Period)
 		entries = append(entries, e)

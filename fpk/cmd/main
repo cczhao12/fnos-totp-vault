@@ -1,26 +1,17 @@
 #!/bin/bash
 # TOTP 备份箱 - 生命周期主脚本（start / stop / status）
+# 端口固定为 manifest 里的 service_port（8320），由飞牛通过 TRIM_SERVICE_PORT 注入。
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export LANG="${LANG:-zh_CN.UTF-8}"
 
 APP_DIR="${TRIM_APPDEST:-/var/apps/totpvault/target}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/totpvault/var}"
-ETC_DIR="${TRIM_PKGETC:-/var/apps/totpvault/etc}"
 PID_FILE="${VAR_DIR}/app.pid"
 LOG_FILE="${VAR_DIR}/app.log"
 BIN="${APP_DIR}/server/totpvault-linux-amd64"
 
-# 端口优先级：安装向导写入的 settings.conf > 系统注入的 service_port > 8320
-PORT=""
-PORT_CONF="${ETC_DIR}/settings.conf"
-if [ -r "${PORT_CONF}" ]; then
-    PORT=$(sed -n 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*\([0-9]\{1,5\}\).*/\1/p' "${PORT_CONF}" | head -n 1)
-fi
-if [ -z "${PORT}" ]; then
-    PORT="${TRIM_SERVICE_PORT:-8320}"
-fi
-export TRIM_SERVICE_PORT="${PORT}"
+export TRIM_SERVICE_PORT="${TRIM_SERVICE_PORT:-8320}"
 export TOTPVAULT_DATA="${VAR_DIR}/vault"
 
 log_msg() {
@@ -57,14 +48,14 @@ start_process() {
     fi
     chmod +x "${BIN}" 2>/dev/null
 
-    log_msg "Starting ${BIN} (port ${PORT}) ..."
+    log_msg "Starting ${BIN} (port ${TRIM_SERVICE_PORT}) ..."
     nohup "${BIN}" >> "${LOG_FILE}" 2>&1 &
     printf "%s" "$!" > "${PID_FILE}"
 
     sleep 2
     if ! status; then
         tail_msg=$(tail -n 5 "${LOG_FILE}" 2>/dev/null)
-        echo "TOTP 备份箱启动失败，可能端口 ${PORT} 被占用。日志：${tail_msg}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+        echo "TOTP 备份箱启动失败，可能端口 ${TRIM_SERVICE_PORT} 被占用。日志：${tail_msg}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
         rm -f "${PID_FILE}"
         exit 1
     fi

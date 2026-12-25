@@ -25,7 +25,7 @@ UI_CONFIG = {
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "http",
-            "port": "${wizard_port}",
+            "port": "8320",
             "url": "/",
             "allUsers": False,
             "control": {
@@ -41,21 +41,7 @@ WIZARD_INSTALL = [
         "items": [
             {
                 "type": "tips",
-                "helpText": "安装后桌面会出现「TOTP 备份箱」图标。打开并导入未加密的 <b>.2fas</b> 备份后即可直接看到动态码，随时可把备份导出。本应用<b>只做看码与备份存取</b>，没有多余功能。"
-            },
-            {
-                "type": "text",
-                "field": "wizard_port",
-                "label": "服务端口",
-                "initValue": "8320",
-                "rules": [
-                    {"required": True, "message": "请填写服务端口，默认 8320"},
-                    {"pattern": "^[0-9]+$", "message": "端口只能由数字组成"}
-                ]
-            },
-            {
-                "type": "tips",
-                "helpText": "端口被占用时才需要改，范围 1024–65535。装好后想换端口需要重新安装。"
+                "helpText": "安装后桌面会出现「TOTP 备份箱」图标。打开并导入未加密的 <b>.2fas</b> 备份后即可看到当前和下一个动态码，点击即可复制，也可随时导出备份。应用固定使用端口 <b>8320</b>，无需填写。"
             }
         ]
     }
