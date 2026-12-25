@@ -1,0 +1,30 @@
+{
+  "appVersionName": "5.0.0",
+  "schemaVersion": 1,
+  "services": [
+    {
+      "name": "A",
+      "secret": "JBSWY3DPEHPK3PXP",
+      "otp": {
+        "account": "a",
+        "issuer": "A",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP"
+      }
+    },
+    {
+      "name": "B",
+      "secret": "KRSXG5CTMVRXEZLU",
+      "otp": {
+        "account": "b",
+        "issuer": "B",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP"
+      }
+    }
+  ]
+}

@@ -3,85 +3,112 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TOTP 备份箱</title>
+<title>TOTP</title>
 <style>
-  body{font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;margin:0;padding:24px;background:#f5f6f8;color:#222}
-  h1{font-size:20px;margin:0 0 4px}
-  p.tip{color:#666;font-size:13px;margin:0 0 16px}
-  .bar{background:#fff;border:1px solid #e3e5e8;border-radius:10px;padding:14px;margin-bottom:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-  button{border:0;border-radius:6px;padding:7px 14px;font-size:14px;cursor:pointer;background:#2f6fed;color:#fff}
-  button.ghost{background:#eef1f6;color:#333}
-  button.danger{background:#e5484d}
-  .card{background:#fff;border:1px solid #e3e5e8;border-radius:10px;padding:14px;margin-bottom:12px}
-  .card h2{font-size:15px;margin:0 0 8px;word-break:break-all}
-  .meta{color:#777;font-size:12px;margin-bottom:8px}
-  table{width:100%;border-collapse:collapse;font-size:13px}
-  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #eee;word-break:break-all}
-  th{color:#666;font-weight:500}
-  .secret{font-family:ui-monospace,Consolas,monospace;filter:blur(4px);cursor:pointer}
-  .secret.show{filter:none}
-  .err{color:#c0392b;font-size:13px}
-  #msg{margin-left:auto;font-size:13px;color:#2a7a3b}
+  :root{--bg:#0f1115;--card:#171a21;--line:#242833;--fg:#e8eaf0;--muted:#8b93a7;--accent:#3b82f6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:1}
+  header h1{font-size:15px;font-weight:600;margin:0;letter-spacing:.5px}
+  .spacer{flex:1}
+  .btn{display:inline-block;padding:6px 12px;border-radius:7px;font-size:13px;cursor:pointer;border:1px solid var(--line);color:var(--fg);background:var(--card);text-decoration:none;user-select:none}
+  .btn:hover{border-color:var(--accent)}
+  #msg{font-size:12px;color:#f87171;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  main{padding:16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+  .empty{grid-column:1/-1;color:var(--muted);font-size:13px;text-align:center;padding:60px 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px 10px;min-width:0}
+  .who{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .acc{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;min-height:16px}
+  .code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:30px;letter-spacing:2px;margin:8px 0 8px;font-variant-numeric:tabular-nums}
+  .bar{height:3px;background:var(--line);border-radius:2px;overflow:hidden}
+  .bar i{display:block;height:100%;width:100%;background:var(--accent);transform-origin:left}
+  .err{font-size:12px;color:#f87171;margin:8px 0}
 </style>
 </head>
 <body>
-<h1>TOTP 备份箱</h1>
-<p class="tip">只做 .2fas 备份的导入与导出，不生成验证码。导入的文件原样保存在 NAS 上，导出即原文件。请只导入未加密的备份。</p>
-
-<div class="bar">
-  <input type="file" id="file" accept=".2fas,application/json">
-  <button onclick="doImport()">导入 .2fas</button>
-  <button class="ghost" onclick="load()">刷新</button>
+<header>
+  <h1>TOTP</h1>
   <span id="msg"></span>
-</div>
-
-<div id="list"></div>
-
+  <span class="spacer"></span>
+  <label class="btn">导入 .2fas<input id="file" type="file" accept=".2fas,application/json" hidden></label>
+  <a id="export" class="btn" href="api/export" hidden>导出备份</a>
+</header>
+<main id="list"></main>
 <script>
-const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const list = document.getElementById('list');
+const msg = document.getElementById('msg');
+const exportBtn = document.getElementById('export');
+let items = [];
+let busy = false;
 
-async function load(){
-  $('msg').textContent = '';
-  const res = await fetch('api/files');
-  const items = await res.json();
-  if(!items.length){ $('list').innerHTML = '<div class="card">还没有备份，点上面的「导入 .2fas」上传一个。</div>'; return; }
-  $('list').innerHTML = items.map(render).join('');
+function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function fmt(code){
+  if(code.length === 6) return code.slice(0,3) + ' ' + code.slice(3);
+  if(code.length === 8) return code.slice(0,4) + ' ' + code.slice(4);
+  return code;
 }
 
-function render(it){
-  const head = `<h2>${esc(it.name)}</h2>
-    <div class="meta">${it.count} 条 · ${(it.size/1024).toFixed(1)} KB · ${esc(it.mtime)}
-      &nbsp; <a href="api/export?name=${encodeURIComponent(it.name)}">导出下载</a>
-      &nbsp; <a href="#" onclick="del('${esc(it.name)}');return false;">删除</a></div>`;
-  if(it.error) return `<div class="card">${head}<div class="err">无法解析：${esc(it.error)}</div></div>`;
-  const rows = (it.entries||[]).map(e => `<tr>
-      <td>${esc(e.issuer||'-')}</td><td>${esc(e.name||'-')}</td>
-      <td><span class="secret" onclick="this.classList.toggle('show')">${esc(e.secret)}</span></td>
-      <td>${esc(e.type||'TOTP')} · ${e.digits||6}位 · ${e.period||30}s · ${esc(e.algorithm||'SHA1')}</td>
-    </tr>`).join('');
-  return `<div class="card">${head}
-    <table><tr><th>发行方</th><th>账号</th><th>密钥（点击显示）</th><th>参数</th></tr>${rows}</table></div>`;
+async function refresh(){
+  if(busy) return;
+  busy = true;
+  try{
+    const res = await fetch('api/codes');
+    const data = await res.json();
+    const now = Date.now();
+    items = data.entries.map(e => ({...e, exp: now + e.remaining * 1000}));
+    exportBtn.hidden = items.length === 0;
+    if(!items.length){
+      list.innerHTML = '<div class="empty">导入 .2fas 备份后即显示动态码</div>';
+    } else {
+      list.innerHTML = items.map((e, i) => `<div class="card">
+        <div class="who">${esc(e.issuer || '未命名')}</div>
+        <div class="acc">${esc(e.account)}</div>
+        ${e.error ? `<div class="err">${esc(e.error)}</div>` : `<div class="code">${esc(fmt(e.code))}</div>`}
+        <div class="bar"><i id="bar${i}"></i></div>
+      </div>`).join('');
+    }
+    tick();
+  }catch(err){
+    msg.textContent = '连接失败';
+  }finally{
+    busy = false;
+  }
 }
 
-async function doImport(){
-  const f = $('file').files[0];
-  if(!f){ $('msg').textContent = '请先选择文件'; return; }
-  const fd = new FormData(); fd.append('file', f);
-  const res = await fetch('api/import', {method:'POST', body:fd});
-  const data = await res.json();
-  $('msg').textContent = res.ok ? `已导入 ${data.name}（${data.count} 条）` : (data.error || '导入失败');
-  $('file').value = '';
-  load();
+function tick(){
+  const now = Date.now();
+  let expired = false;
+  items.forEach((e, i) => {
+    const left = e.exp - now;
+    if(left <= 0) expired = true;
+    const bar = document.getElementById('bar' + i);
+    if(bar) bar.style.transform = 'scaleX(' + Math.max(0, Math.min(1, left / (e.period * 1000))) + ')';
+  });
+  if(expired) refresh();
 }
 
-async function del(name){
-  if(!confirm('删除 ' + name + ' ？（建议先导出备份）')) return;
-  await fetch('api/delete?name=' + encodeURIComponent(name), {method:'POST'});
-  load();
-}
+document.getElementById('file').addEventListener('change', async ev => {
+  const f = ev.target.files[0];
+  if(!f) return;
+  msg.textContent = '';
+  const fd = new FormData();
+  fd.append('file', f);
+  try{
+    const res = await fetch('api/import', {method: 'POST', body: fd});
+    const data = await res.json();
+    if(!res.ok){ msg.textContent = data.error || '导入失败'; return; }
+    if(data.imported === 0) msg.textContent = '';
+    await refresh();
+  }catch(err){
+    msg.textContent = '导入失败';
+  }finally{
+    ev.target.value = '';
+  }
+});
 
-load();
+setInterval(tick, 200);
+refresh();
 </script>
 </body>
 </html>

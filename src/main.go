@@ -1,25 +1,127 @@
-// TOTP 备份箱：只做 .2fas 备份的导入与导出，不生成验证码。
-// 仅使用 Go 标准库，单文件，尽量简单。
+// TOTP 备份箱：极简的动态码查看器。
+// 导入 2FAS（.2fas）备份后直接在页面显示动态码，并支持把备份原样导出。
+// 仅使用 Go 标准库，单文件。
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
 	"embed"
+	"encoding/base32"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed index.html
 var page embed.FS
 
-// ---------- .2fas 结构（只取需要的字段） ----------
+// ---------- 存储 ----------
+
+var dataDir = func() string {
+	if d := os.Getenv("TOTPVAULT_DATA"); d != "" {
+		return d
+	}
+	if d := os.Getenv("TRIM_PKGVAR"); d != "" {
+		return filepath.Join(d, "vault")
+	}
+	return "vault"
+}()
+
+func vaultPath() string { return filepath.Join(dataDir, "vault.json") }
+
+// Vault 保存 .2fas 的顶层字段和 services 的原始对象，导出时原样还原。
+type Vault struct {
+	Base     map[string]json.RawMessage
+	Services []json.RawMessage
+}
+
+func loadVault() (*Vault, error) {
+	v := &Vault{Base: map[string]json.RawMessage{}}
+	data, err := os.ReadFile(vaultPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return v, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	base, services, err := parse2fas(data)
+	if err != nil {
+		return nil, err
+	}
+	v.Base, v.Services = base, services
+	return v, nil
+}
+
+func (v *Vault) save() error {
+	doc := make(map[string]json.RawMessage, len(v.Base)+1)
+	for k, val := range v.Base {
+		doc[k] = val
+	}
+	services, err := json.Marshal(v.Services)
+	if err != nil {
+		return err
+	}
+	doc["services"] = services
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	tmp := vaultPath() + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, vaultPath())
+}
+
+// parse2fas 拆出顶层字段与 services 原始数组；只接受未加密备份。
+func parse2fas(data []byte) (map[string]json.RawMessage, []json.RawMessage, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, nil, fmt.Errorf("不是合法的 JSON：%v", err)
+	}
+	if doc == nil {
+		return nil, nil, errors.New("不是合法的 JSON 对象")
+	}
+	raw := strings.TrimSpace(string(doc["services"]))
+	if raw == "" || raw == "null" {
+		if enc := strings.TrimSpace(string(doc["servicesEncrypted"])); enc != "" && enc != "null" {
+			return nil, nil, errors.New("这是加密备份（servicesEncrypted），本应用只支持未加密的 .2fas")
+		}
+		return nil, nil, errors.New("文件里没有 services 字段，不是 2FAS 备份")
+	}
+	// 个别版本把 services 存成 JSON 字符串
+	if strings.HasPrefix(raw, `"`) {
+		var s string
+		if err := json.Unmarshal(doc["services"], &s); err != nil {
+			return nil, nil, err
+		}
+		raw = s
+	}
+	var services []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &services); err != nil {
+		return nil, nil, fmt.Errorf("services 解析失败：%v", err)
+	}
+	delete(doc, "services")
+	return doc, services, nil
+}
+
+// ---------- 解析 services ----------
 
 type otp struct {
 	Label     string `json:"label"`
@@ -37,112 +139,17 @@ type service struct {
 	OTP    otp    `json:"otp"`
 }
 
-type backup struct {
-	Services          json.RawMessage `json:"services"`
-	ServicesEncrypted json.RawMessage `json:"servicesEncrypted"`
+func decodeService(raw json.RawMessage) (service, error) {
+	var s service
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return s, err
+	}
+	return s, nil
 }
 
-func parseBackup(data []byte) ([]service, error) {
-	var b backup
-	if err := json.Unmarshal(data, &b); err != nil {
-		return nil, fmt.Errorf("不是合法的 JSON：%v", err)
-	}
-	raw := strings.TrimSpace(string(b.Services))
-	if raw == "" || raw == "null" {
-		if enc := strings.TrimSpace(string(b.ServicesEncrypted)); enc != "" && enc != "null" {
-			return nil, fmt.Errorf("这是加密备份（servicesEncrypted），本应用只支持未加密的 .2fas")
-		}
-		return nil, fmt.Errorf("文件里没有 services 字段，不是 2FAS 备份")
-	}
-	// 个别版本把 services 存成 JSON 字符串
-	if strings.HasPrefix(raw, `"`) {
-		var s string
-		if err := json.Unmarshal(b.Services, &s); err != nil {
-			return nil, err
-		}
-		b.Services = []byte(s)
-	}
-	var list []service
-	if err := json.Unmarshal(b.Services, &list); err != nil {
-		return nil, fmt.Errorf("services 解析失败：%v", err)
-	}
-	return list, nil
-}
-
-// ---------- 存储 ----------
-
-var dataDir = func() string {
-	if d := os.Getenv("TOTPVAULT_DATA"); d != "" {
-		return d
-	}
-	if d := os.Getenv("TRIM_PKGVAR"); d != "" {
-		return filepath.Join(d, "vault")
-	}
-	return "vault"
-}()
-
-var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-func cleanName(name string) string {
-	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
-	name = safeName.ReplaceAllString(name, "_")
-	name = strings.Trim(name, "._")
-	if name == "" {
-		name = "backup"
-	}
-	if !strings.HasSuffix(strings.ToLower(name), ".2fas") {
-		name += ".2fas"
-	}
-	return name
-}
-
-func pathOf(name string) (string, error) {
-	if name != cleanName(name) {
-		return "", fmt.Errorf("文件名不合法")
-	}
-	return filepath.Join(dataDir, name), nil
-}
-
-type entry struct {
-	Issuer string `json:"issuer"`
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
-	Type   string `json:"type"`
-	Digits int    `json:"digits"`
-	Period int    `json:"period"`
-	Algo   string `json:"algorithm"`
-}
-
-type item struct {
-	Name    string  `json:"name"`
-	Size    int64   `json:"size"`
-	ModTime string  `json:"mtime"`
-	Count   int     `json:"count"`
-	Entries []entry `json:"entries"`
-	Error   string  `json:"error,omitempty"`
-}
-
-func describe(name string, info os.FileInfo) item {
-	it := item{Name: name, Size: info.Size(), ModTime: info.ModTime().Format("2006-01-02 15:04:05")}
-	data, err := os.ReadFile(filepath.Join(dataDir, name))
-	if err != nil {
-		it.Error = err.Error()
-		return it
-	}
-	list, err := parseBackup(data)
-	if err != nil {
-		it.Error = err.Error()
-		return it
-	}
-	for _, s := range list {
-		it.Entries = append(it.Entries, entry{
-			Issuer: s.OTP.Issuer, Name: firstNonEmpty(s.OTP.Account, s.OTP.Label, s.Name),
-			Secret: s.Secret, Type: s.OTP.TokenType, Digits: s.OTP.Digits,
-			Period: s.OTP.Period, Algo: s.OTP.Algorithm,
-		})
-	}
-	it.Count = len(it.Entries)
-	return it
+func (s service) issuer() string { return firstNonEmpty(s.OTP.Issuer, s.Name, s.OTP.Label) }
+func (s service) account() string {
+	return firstNonEmpty(s.OTP.Account, s.OTP.Label, s.Name)
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -152,6 +159,80 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func dedupeKey(s service) string {
+	return strings.Join([]string{s.Name, s.Secret, s.issuer(), s.account()}, "|")
+}
+
+// ---------- TOTP ----------
+
+func decodeSecret(secret string) ([]byte, error) {
+	s := strings.ToUpper(secret)
+	s = strings.NewReplacer(" ", "", "-", "", "\t", "", "\n", "", "\r", "").Replace(s)
+	if s == "" {
+		return nil, errors.New("密钥为空")
+	}
+	if m := len(s) % 8; m != 0 {
+		s += strings.Repeat("=", 8-m)
+	}
+	return base32.StdEncoding.DecodeString(s)
+}
+
+func hashFor(algo string) func() hash.Hash {
+	switch strings.ToUpper(strings.TrimSpace(algo)) {
+	case "SHA256":
+		return sha256.New
+	case "SHA512":
+		return sha512.New
+	default:
+		return sha1.New
+	}
+}
+
+// totp 生成某个时间点的动态码（RFC 6238）。
+func totp(s service, t time.Time) (string, error) {
+	key, err := decodeSecret(s.Secret)
+	if err != nil {
+		return "", fmt.Errorf("密钥无效：%v", err)
+	}
+	if tt := strings.ToUpper(s.OTP.TokenType); tt != "" && tt != "TOTP" {
+		return "", fmt.Errorf("不支持的类型：%s", s.OTP.TokenType)
+	}
+	digits := s.OTP.Digits
+	if digits <= 0 || digits > 10 {
+		digits = 6
+	}
+	period := s.OTP.Period
+	if period <= 0 {
+		period = 30
+	}
+	counter := uint64(t.Unix()) / uint64(period)
+
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], counter)
+	mac := hmac.New(hashFor(s.OTP.Algorithm), key)
+	mac.Write(buf[:])
+	sum := mac.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	code := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
+	mod := uint32(1)
+	for i := 0; i < digits; i++ {
+		mod *= 10
+	}
+	return fmt.Sprintf("%0*d", digits, code%mod), nil
+}
+
+// ---------- HTTP ----------
+
+type entry struct {
+	Issuer    string `json:"issuer"`
+	Account   string `json:"account"`
+	Code      string `json:"code"`
+	Digits    int    `json:"digits"`
+	Period    int    `json:"period"`
+	Remaining int64  `json:"remaining"`
+	Error     string `json:"error,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -164,31 +245,38 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-// ---------- 路由 ----------
-
-func listHandler(w http.ResponseWriter, r *http.Request) {
-	dir, err := os.ReadDir(dataDir)
-	if err != nil && !os.IsNotExist(err) {
+func codesHandler(w http.ResponseWriter, r *http.Request) {
+	v, err := loadVault()
+	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	items := []item{}
-	for _, d := range dir {
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".2fas") {
-			continue
+	now := time.Now()
+	entries := []entry{}
+	for _, raw := range v.Services {
+		s, err := decodeService(raw)
+		e := entry{Issuer: s.issuer(), Account: s.account(), Period: s.OTP.Period, Digits: s.OTP.Digits}
+		if e.Period <= 0 {
+			e.Period = 30
 		}
-		info, err := d.Info()
+		if e.Digits <= 0 {
+			e.Digits = 6
+		}
 		if err != nil {
-			continue
+			e.Error = "条目解析失败"
+		} else if code, err := totp(s, now); err != nil {
+			e.Error = err.Error()
+		} else {
+			e.Code = code
 		}
-		items = append(items, describe(d.Name(), info))
+		e.Remaining = int64(e.Period) - now.Unix()%int64(e.Period)
+		entries = append(entries, e)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	writeJSON(w, 200, items)
+	writeJSON(w, 200, map[string]any{"count": len(entries), "entries": entries})
 }
 
 func importHandler(w http.ResponseWriter, r *http.Request) {
-	f, hdr, err := r.FormFile("file")
+	f, _, err := r.FormFile("file")
 	if err != nil {
 		fail(w, 400, "请选择 .2fas 文件")
 		return
@@ -199,62 +287,84 @@ func importHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	list, err := parseBackup(data)
+	base, services, err := parse2fas(data)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	v, err := loadVault()
+	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	name := cleanName(hdr.Filename)
-	p := filepath.Join(dataDir, name)
-	if err := os.WriteFile(p, data, 0o600); err != nil { // 原样保存，导出即原文件
+	seen := map[string]bool{}
+	for _, raw := range v.Services {
+		if s, err := decodeService(raw); err == nil {
+			seen[dedupeKey(s)] = true
+		}
+	}
+	added := 0
+	for _, raw := range services {
+		s, err := decodeService(raw)
+		if err != nil {
+			continue
+		}
+		if seen[dedupeKey(s)] {
+			continue
+		}
+		seen[dedupeKey(s)] = true
+		v.Services = append(v.Services, raw)
+		added++
+	}
+	for k, val := range base {
+		if _, ok := v.Base[k]; !ok {
+			v.Base[k] = val
+		}
+	}
+	if err := v.save(); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"name": name, "count": len(list)})
+	writeJSON(w, 200, map[string]any{"imported": added, "total": len(v.Services)})
 }
 
 func exportHandler(w http.ResponseWriter, r *http.Request) {
-	p, err := pathOf(r.URL.Query().Get("name"))
+	v, err := loadVault()
 	if err != nil {
-		fail(w, 400, err.Error())
+		fail(w, 500, err.Error())
 		return
 	}
-	f, err := os.Open(p)
+	doc := make(map[string]json.RawMessage, len(v.Base)+1)
+	for k, val := range v.Base {
+		doc[k] = val
+	}
+	services, err := json.Marshal(v.Services)
 	if err != nil {
-		fail(w, 404, "文件不存在")
+		fail(w, 500, err.Error())
 		return
 	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename=\""+filepath.Base(p)+"\"")
-	_, _ = io.Copy(w, f)
-}
-
-func deleteHandler(w http.ResponseWriter, r *http.Request) {
-	p, err := pathOf(r.URL.Query().Get("name"))
+	doc["services"] = services
+	if _, ok := doc["schemaVersion"]; !ok {
+		doc["schemaVersion"] = json.RawMessage(strconv.Itoa(1))
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		fail(w, 400, err.Error())
+		fail(w, 500, err.Error())
 		return
 	}
-	if err := os.Remove(p); err != nil {
-		fail(w, 404, "文件不存在")
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="totpvault-backup.2fas"`)
+	_, _ = w.Write(append(data, '\n'))
 }
 
 func main() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/files", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/codes", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			fail(w, 405, "method not allowed")
 			return
 		}
-		listHandler(w, r)
+		codesHandler(w, r)
 	})
 	mux.HandleFunc("/api/import", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -263,15 +373,18 @@ func main() {
 		}
 		importHandler(w, r)
 	})
-	mux.HandleFunc("/api/export", exportHandler)
-	mux.HandleFunc("/api/delete", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+	mux.HandleFunc("/api/export", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
 			fail(w, 405, "method not allowed")
 			return
 		}
-		deleteHandler(w, r)
+		exportHandler(w, r)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
 		b, _ := page.ReadFile("index.html")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(b)
