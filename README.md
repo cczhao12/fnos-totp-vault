@@ -49,7 +49,9 @@ TRIM_SERVICE_PORT=9000 TOTPVAULT_DATA=./vault go run .
 ```
 src/main.go      全部后端逻辑（仅标准库）
 src/index.html   全部前端（单页，原生 JS）
-fpk/             飞牛应用包工程（manifest / cmd / config / wizard / ui）
-scripts/         build.sh 打包脚本，gen_icon.py 生成图标
+fpk/             飞牛应用包工程（manifest / cmd 生命周期脚本）
+scripts/         build.sh 打包脚本，gen_icon.py 生成图标，gen_fpk_json.py 生成 fpk 所需的 JSON
 .github/workflows/build.yml   CI：编译 + 打包 + 上传 fpk
 ```
+
+仓库里不提交二进制与 JSON 配置文件：`fpk/ICON*.PNG`、`fpk/app/ui/`、`fpk/config/`、`fpk/wizard/` 全部在打包时由 `scripts/` 下的脚本生成。

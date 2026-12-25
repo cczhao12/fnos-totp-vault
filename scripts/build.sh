@@ -57,8 +57,9 @@ if [ ! -x "$FNPACK" ]; then
     chmod +x "$FNPACK"
 fi
 
-# ---------- 生成图标 ----------
+# ---------- 生成图标与 fpk 所需的 JSON ----------
 python3 scripts/gen_icon.py
+python3 scripts/gen_fpk_json.py
 
 # ---------- 清理垃圾文件 ----------
 find fpk -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true

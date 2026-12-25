@@ -11,5 +11,12 @@
 /fpk/ICON_256.PNG
 /fpk/app/ui/images/
 
+# fpk 需要的 JSON 由 scripts/gen_fpk_json.py 生成
+/fpk/config/privilege
+/fpk/config/resource
+/fpk/app/ui/config
+/fpk/wizard/install
+/fpk/wizard/uninstall
+
 # 本地运行数据
 /vault/
