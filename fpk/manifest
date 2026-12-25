@@ -1,5 +1,5 @@
 appname               = totpvault
-version               = 1.2.0
+version               = 1.2.1
 display_name          = TOTP 备份箱
 desc                  = 极简动态码查看器：导入未加密的 2FAS（.2fas）备份后直接显示当前与下一个动态码，点击即可复制。单个 Go 静态二进制，无第三方依赖。
 platform              = x86
@@ -12,4 +12,4 @@ service_port          = 8320
 os_min_version        = 1.2.1200
 ctl_stop              = true
 disable_authorization_path = true
-changelog             = 1.2.0 安装不再询问端口（固定 8320）；卡片同时显示当前码与下一个码，单击复制；手机端 UI 重新设计。
+changelog             = 1.2.1 桌面端也改为手机式纵向单列，内容区限制 460px 居中，窗口可拉小。
